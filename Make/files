@@ -1,0 +1,12 @@
+
+globalPatch/globalPatch.C
+RandomNumGen.C
+vortonqueue.C
+inflowGeneratorFvPatchVectorFieldFwd.C
+
+turbulentStructures/turbulentstructure.C
+turbulentStructures/anisotropicvorton.C
+turbulentStructures/hatspot.C
+
+
+LIB = $FOAM_USER_LIBBIN/libinflowGeneratorBC

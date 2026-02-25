@@ -1,0 +1,143 @@
+#!/bin/sh
+#------------------------------------------------------------------------------
+# Allwmake Script for Custom OpenFOAM Library Compilation
+#------------------------------------------------------------------------------
+#
+# This script compiles a custom OpenFOAM shared library, `libinflowGeneratorBC.so`,
+# with optional control over its output directory and the number of
+# compilation cores. It handles the dynamic modification and restoration
+# of the 'Make/files' configuration to ensure the library is built in the
+# specified location.
+#
+# Usage:
+#   ./Allwmake [-p|--path <output_directory>] [-j|--cores <number_of_cores>]
+#
+# Arguments:
+#   -p, --path <output_directory> : (Optional) Specifies the absolute path
+#                                   where the compiled library (.so file)
+#                                   should be placed.
+#                                   Example: -p /home/user/OpenFOAM/custom_libs
+#                                   If not provided, the library will be
+#                                   compiled to the default OpenFOAM user
+#                                   library directory: $(FOAM_USER_LIBBIN).
+#   -j, --cores <number_of_cores> : (Optional) Specifies the number of CPU cores
+#                                   to use for compilation.
+#                                   Example: -j 4
+#                                   If not provided, compilation will use 1 core.
+
+
+# Default library path (if no argument is provided)
+# This assumes your original LIB definition in Make/files would typically use FOAM_USER_LIBBIN
+DEFAULT_LIB_PATH="${FOAM_USER_LIBBIN}"
+
+# Initialize variables for custom library path and number of cores
+CUSTOM_LIB_PATH=""
+NUM_CORES=1 # Default to 1 core for compilation
+
+# Parse command-line arguments
+while (( "$#" )); do
+  case "$1" in
+    -p|--path)
+      if [ -n "$2" ] && [ "${2:0:1}" != "-" ]; then
+        CUSTOM_LIB_PATH="$2"
+        shift 2
+      else
+        echo "Error: Argument for $1 is missing or invalid." >&2
+        exit 1
+      fi
+      ;;
+    -j|--cores)
+      if [ -n "$2" ] && [[ "$2" =~ ^[0-9]+$ ]]; then
+        NUM_CORES="$2"
+        shift 2
+      else
+        echo "Error: Argument for $1 is missing or invalid. Please provide a positive integer for the number of cores." >&2
+        exit 1
+      fi
+      ;;
+    *) # Preserve positional arguments
+      PARAMS="$PARAMS $1"
+      shift
+      ;;
+  esac
+done
+
+# Set positional arguments to their original values
+eval set -- "$PARAMS"
+
+# Determine the final library path
+LIB_OUTPUT_DIR="${CUSTOM_LIB_PATH:-$DEFAULT_LIB_PATH}" # Use CUSTOM_LIB_PATH if set, otherwise DEFAULT_LIB_PATH
+
+# --- Modify Make/files to use the determined LIB_OUTPUT_DIR ---
+MAKE_FILES_PATH="Make/files" # Adjust if your Make/files is elsewhere
+LIB_NAME="libinflowGeneratorBC" # <--- IMPORTANT: SET YOUR ACTUAL LIBRARY NAME HERE (e.g., 'libinflowGeneratorBC')
+
+if [ -f "$MAKE_FILES_PATH" ]; then
+    # Create the target directory if it doesn't exist
+    mkdir -p "${LIB_OUTPUT_DIR}" || { echo "Error: Could not create directory ${LIB_OUTPUT_DIR}"; exit 1; }
+
+    # Create a backup of the original Make/files
+    cp "$MAKE_FILES_PATH" "${MAKE_FILES_PATH}.bak"
+
+    # Use sed to modify the LIB line.
+    sed -i "s|^\(LIB = \).*${LIB_NAME}$|LIB = ${LIB_OUTPUT_DIR}/${LIB_NAME}|" "$MAKE_FILES_PATH"
+    if [ $? -ne 0 ]; then
+        echo "Error: Could not modify LIB path in $MAKE_FILES_PATH. Ensure 'LIB = .../${LIB_NAME}' format and correct LIB_NAME variable." >&2
+        # Restore original Make/files before exiting on error
+        if [ -f "${MAKE_FILES_PATH}.bak" ]; then
+            mv "${MAKE_FILES_PATH}.bak" "$MAKE_FILES_PATH"
+        fi
+        exit 1
+    fi
+    echo "Modified LIB output path in $MAKE_FILES_PATH to: ${LIB_OUTPUT_DIR}/${LIB_NAME}"
+else
+    echo "Error: $MAKE_FILES_PATH not found. Cannot set library path." >&2
+    exit 1
+fi
+
+# Get current date and time
+current_date=$(date "+%Y-%m-%d %H:%M:%S")
+
+# Print the date and time to the log file
+echo "Log started at: $current_date" | tee wmake.log
+
+# Run wmake and append output to the log file
+echo "Compiling with LIB_OUTPUT_DIR: $LIB_OUTPUT_DIR and using ${NUM_CORES} cores." | tee -a wmake.log
+
+# Execute wmake and capture its exit status
+wmake -j"${NUM_CORES}" 2>&1 | tee -a wmake.log
+WMK_STATUS=${PIPESTATUS[0]} # Capture the exit status of the first command in the pipeline (wmake)
+
+# Check wmake exit status using the captured variable
+if [ $WMK_STATUS -eq 0 ]; then
+    echo "" | tee -a wmake.log
+    echo "############################################################" | tee -a wmake.log
+    echo "#              Compilation Successful!                     #" | tee -a wmake.log
+    echo "############################################################" | tee -a wmake.log
+    echo "" | tee -a wmake.log
+    echo "Contents of the target library directory (${LIB_OUTPUT_DIR}):" | tee -a wmake.log
+    ls -1 "${LIB_OUTPUT_DIR}" | tee -a wmake.log
+    echo "" | tee -a wmake.log
+    echo "To ensure OpenFOAM finds your library, run the following command in your terminal (the custom library path is placed at the beginning intentionally; Be careful when using relativ paths here):" | tee -a wmake.log
+    echo "export LD_LIBRARY_PATH=${LIB_OUTPUT_DIR}:\$LD_LIBRARY_PATH" | tee -a wmake.log
+    echo "" | tee -a wmake.log
+else
+    echo "" | tee -a wmake.log
+    echo "############################################################" | tee -a wmake.log
+    echo "#             Compilation FAILED!                          #" | tee -a wmake.log
+    echo "############################################################" | tee -a wmake.log
+    echo "" | tee -a wmake.log
+fi
+
+
+# Optionally, log the end date and time
+end_date=$(date "+%Y-%m-%d %H:%M:%S")
+echo "Log ended at: $end_date" | tee -a wmake.log
+
+# Restore the original Make/files
+if [ -f "${MAKE_FILES_PATH}.bak" ]; then
+    mv "${MAKE_FILES_PATH}.bak" "$MAKE_FILES_PATH"
+    echo "Restored original $MAKE_FILES_PATH"
+fi
+
+echo "Compilation process completed."
